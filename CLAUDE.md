@@ -30,6 +30,9 @@ src/
   components/
     WeekCalendar.tsx   # Main calendar component with drag-to-select
     TimezonePopup.tsx  # Modal showing time in multiple timezones
+    CityPicker.tsx     # Searchable city/timezone combobox (keyboard support)
+  lib/
+    timezones.ts       # City list, search, offset formatting helpers
 ```
 
 ## Key Components
@@ -47,6 +50,7 @@ The main calendar component featuring:
 - Current time indicator (red line)
 - Navigation controls for prev/next and "Today" button
 - Auto-detects user's timezone via `Intl.DateTimeFormat`
+- "Compare city" in the header adds a second hour column for another city (saved in localStorage)
 
 ### TimezonePopup (`src/components/TimezonePopup.tsx`)
 
