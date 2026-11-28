@@ -9,8 +9,12 @@ import {
   setMinutes,
   isToday,
   isSameDay,
+  startOfDay,
 } from 'date-fns';
+import { formatInTimeZone } from 'date-fns-tz';
 import TimezonePopup from './TimezonePopup';
+import CityPicker from './CityPicker';
+import { cityFromId, formatOffsetDifference, getDayBoundary, getTimezoneInfo } from '@/lib/timezones';
 
 interface TimeSelection {
   startTime: Date;
@@ -19,6 +23,13 @@ interface TimeSelection {
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i); // 12 AM to 11 PM
 const SLOT_HEIGHT = 48; // pixels per hour
+const COMPARE_STORAGE_KEY = 'timezone-calendar-compare-timezone';
+// Amber hatching for hours when the compared city is on a different date
+const OTHER_DAY_HATCH = {
+  backgroundImage:
+    'repeating-linear-gradient(135deg, rgb(254 243 199 / 0.9) 0 5px, rgb(254 243 199 / 0.35) 5px 10px)',
+};
+const minutesToPx = (minutes: number) => (minutes / 60) * SLOT_HEIGHT;
 
 export default function WeekCalendar() {
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -31,12 +42,21 @@ export default function WeekCalendar() {
   const [mobileStartIndex, setMobileStartIndex] = useState(0);
   const [isLongPressActive, setIsLongPressActive] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
+  const [compareTimezone, setCompareTimezone] = useState<string | null>(null);
+  const [showComparePicker, setShowComparePicker] = useState(false);
+  const comparePickerRef = useRef<HTMLDivElement>(null);
   const calendarRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     setUserTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    try {
+      const storedCompare = localStorage.getItem(COMPARE_STORAGE_KEY);
+      if (storedCompare) setCompareTimezone(storedCompare);
+    } catch {
+      // Storage unavailable (private mode etc.) - start without a comparison city
+    }
 
     // Set initial view mode based on screen size
     const handleResize = () => {
@@ -53,6 +73,29 @@ export default function WeekCalendar() {
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  // Close the compare-city picker when clicking outside it
+  useEffect(() => {
+    if (!showComparePicker) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (comparePickerRef.current && !comparePickerRef.current.contains(e.target as Node)) {
+        setShowComparePicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showComparePicker]);
+
+  const updateCompareTimezone = (tz: string | null) => {
+    setCompareTimezone(tz);
+    setShowComparePicker(false);
+    try {
+      if (tz) localStorage.setItem(COMPARE_STORAGE_KEY, tz);
+      else localStorage.removeItem(COMPARE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors; the comparison still works for this visit
+    }
+  };
 
   // Set mobile start index to current day
   useEffect(() => {
@@ -305,6 +348,23 @@ export default function WeekCalendar() {
     setSelection(null);
   };
 
+  // Hour labels for the comparison city, lined up with the local hour rows.
+  // Uses today (or the first visible day) so DST is right for the week shown.
+  const compareReferenceDay = startOfDay(days.find((d) => isToday(d)) ?? days[0]);
+  const compareHourLabels = compareTimezone
+    ? HOURS.map((hour) => {
+        const at = setHours(compareReferenceDay, hour);
+        const minutes = formatInTimeZone(at, compareTimezone, 'mm');
+        return formatInTimeZone(at, compareTimezone, minutes === '00' ? 'h a' : 'h:mm a');
+      })
+    : [];
+  const compareInfo = compareTimezone ? getTimezoneInfo(compareTimezone) : null;
+  const timeColumnWidth = 'w-12 sm:w-16';
+  const dayBoundaries = days.map((day) =>
+    compareTimezone ? getDayBoundary(day, userTimezone, compareTimezone) : null
+  );
+  const referenceBoundary = compareTimezone ? getDayBoundary(compareReferenceDay, userTimezone, compareTimezone) : null;
+
   return (
     <div className="h-screen flex flex-col bg-white">
       {/* Header */}
@@ -370,9 +430,58 @@ export default function WeekCalendar() {
               </button>
             </div>
 
-            <div className="text-xs sm:text-sm text-gray-500 truncate">
-              <span className="hidden sm:inline">Your timezone: </span>
-              {userTimezone.split('/').pop()?.replace('_', ' ')}
+            <div className="relative flex items-center gap-1.5 min-w-0 text-xs sm:text-sm text-gray-500" ref={comparePickerRef}>
+              <span className="truncate">
+                <span className="hidden sm:inline">Your timezone: </span>
+                <span className="font-medium text-gray-700">{cityFromId(userTimezone)}</span>
+              </span>
+              <span className="text-gray-400">vs</span>
+              <div>
+                {compareInfo ? (
+                  <span className="flex items-center rounded-full bg-blue-50 text-blue-700">
+                    <button
+                      onClick={() => setShowComparePicker((v) => !v)}
+                      className="pl-3 pr-1 py-1 font-medium hover:underline truncate max-w-[9rem]"
+                      title="Change comparison city"
+                    >
+                      {compareInfo.city}
+                    </button>
+                    <button
+                      onClick={() => updateCompareTimezone(null)}
+                      className="p-1 mr-1 rounded-full hover:bg-blue-100"
+                      aria-label={`Stop comparing with ${compareInfo.city}`}
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => setShowComparePicker((v) => !v)}
+                    className="flex items-center gap-1 px-3 py-1 rounded-full border border-dashed border-blue-300 text-blue-600 font-medium hover:bg-blue-50 active:bg-blue-100 whitespace-nowrap"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                    </svg>
+                    Compare city
+                  </button>
+                )}
+                {showComparePicker && (
+                  <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-40 w-[min(20rem,calc(100vw-1.5rem))] bg-white rounded-xl shadow-xl border border-gray-200 p-3">
+                    <div className="text-xs font-medium text-gray-500 mb-2">
+                      Show another city&apos;s hours next to yours
+                    </div>
+                    <CityPicker
+                      autoFocus
+                      placeholder="Type a city or country..."
+                      exclude={[userTimezone, ...(compareTimezone ? [compareTimezone] : [])]}
+                      onSelect={updateCompareTimezone}
+                      onEscape={() => setShowComparePicker(false)}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <button
@@ -387,6 +496,14 @@ export default function WeekCalendar() {
           </div>
         </div>
 
+        {/* What the amber hatching means */}
+        {compareInfo && referenceBoundary && (
+          <p className="text-xs text-gray-500 mt-2 flex items-center gap-1.5">
+            <span className="inline-block w-3.5 h-2.5 rounded-sm border border-amber-400 flex-shrink-0" style={OTHER_DAY_HATCH} />
+            Hatched hours: {compareInfo.city} is on {referenceBoundary.otherRelation < 0 ? 'the day before' : 'the next day'}
+          </p>
+        )}
+
         {/* Mobile instruction */}
         <p className="sm:hidden text-xs text-gray-400 mt-2">
           Hold on the calendar to select a time slot
@@ -395,7 +512,25 @@ export default function WeekCalendar() {
 
       {/* Day Headers */}
       <div className="flex border-b border-gray-200">
-        <div className="w-12 sm:w-16 flex-shrink-0" />
+        {compareInfo && compareTimezone ? (
+          <>
+            <div
+              className={`${timeColumnWidth} flex-shrink-0 flex flex-col justify-end items-end pr-1 sm:pr-2 pb-1 text-[10px] sm:text-xs leading-tight text-right`}
+              title={`${compareInfo.city}: ${formatOffsetDifference(compareTimezone, userTimezone)} from you`}
+            >
+              <span className="font-medium text-blue-600 truncate max-w-full">{compareInfo.city}</span>
+              <span className="text-gray-400">{formatOffsetDifference(compareTimezone, userTimezone)}</span>
+            </div>
+            <div
+              className={`${timeColumnWidth} flex-shrink-0 flex flex-col justify-end items-end pr-1 sm:pr-2 pb-1 text-[10px] sm:text-xs leading-tight text-right`}
+            >
+              <span className="font-medium text-gray-700 truncate max-w-full">{cityFromId(userTimezone)}</span>
+              <span className="text-gray-400">you</span>
+            </div>
+          </>
+        ) : (
+          <div className={`${timeColumnWidth} flex-shrink-0`} />
+        )}
         {days.map((day, i) => (
           <div
             key={i}
@@ -427,8 +562,33 @@ export default function WeekCalendar() {
         onTouchCancel={handleTouchEnd}
       >
         <div className="flex min-h-full">
+          {/* Comparison city time labels */}
+          {compareTimezone && (
+            <div className={`${timeColumnWidth} flex-shrink-0 bg-blue-50/40 sticky left-0 z-10`}>
+              {referenceBoundary && (
+                <div
+                  className="absolute left-0 right-0 pointer-events-none"
+                  style={{
+                    ...OTHER_DAY_HATCH,
+                    top: minutesToPx(referenceBoundary.otherFrom),
+                    height: minutesToPx(referenceBoundary.otherTo - referenceBoundary.otherFrom),
+                  }}
+                />
+              )}
+              {compareHourLabels.map((label, i) => (
+                <div
+                  key={HOURS[i]}
+                  className="text-right pr-1 sm:pr-2 text-[10px] sm:text-xs text-blue-600 relative"
+                  style={{ height: SLOT_HEIGHT }}
+                >
+                  <span className="absolute -top-2 right-1 sm:right-2 whitespace-nowrap">{label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Time Labels */}
-          <div className="w-12 sm:w-16 flex-shrink-0 bg-white sticky left-0 z-10">
+          <div className={`${timeColumnWidth} flex-shrink-0 bg-white sticky left-0 z-10`}>
             {HOURS.map((hour) => (
               <div
                 key={hour}
@@ -461,10 +621,45 @@ export default function WeekCalendar() {
                 />
               ))}
 
+              {/* Where the compared city's date changes */}
+              {compareInfo && dayBoundaries[dayIndex] && (() => {
+                const boundary = dayBoundaries[dayIndex]!;
+                const lineTop = minutesToPx(boundary.atMinutes);
+                return (
+                  <>
+                    <div
+                      className="absolute left-0 right-0 pointer-events-none"
+                      style={{
+                        ...OTHER_DAY_HATCH,
+                        top: minutesToPx(boundary.otherFrom),
+                        height: minutesToPx(boundary.otherTo - boundary.otherFrom),
+                      }}
+                    />
+                    <div
+                      className="absolute left-0 right-0 border-t-2 border-dashed border-amber-500 pointer-events-none"
+                      style={{ top: lineTop }}
+                    />
+                    <div
+                      className="absolute left-1 text-[10px] sm:text-xs font-semibold text-amber-700 whitespace-nowrap pointer-events-none"
+                      style={{ top: lineTop - 17 }}
+                    >
+                      {boundary.dateBefore} ↑
+                    </div>
+                    <div
+                      className="absolute left-1 mt-1 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] sm:text-xs font-semibold leading-none whitespace-nowrap pointer-events-none"
+                      style={{ top: lineTop }}
+                      title={`${compareInfo.city}'s ${boundary.dateAfter} starts at your ${format(setMinutes(setHours(day, Math.floor(boundary.atMinutes / 60)), boundary.atMinutes % 60), 'h:mm a')}`}
+                    >
+                      {boundary.dateAfter} ↓
+                    </div>
+                  </>
+                );
+              })()}
+
               {/* Selection overlay */}
               {selection && isSameDay(day, selection.startTime) && (
                 <div
-                  className={`absolute left-0.5 right-0.5 sm:left-1 sm:right-1 bg-blue-500 bg-opacity-30 border-l-4 border-blue-600 rounded pointer-events-none ${isLongPressActive ? 'ring-2 ring-blue-400 ring-opacity-50' : ''}`}
+                  className={`absolute left-0.5 right-0.5 sm:left-1 sm:right-1 bg-blue-500/30 border-l-4 border-blue-600 rounded pointer-events-none ${isLongPressActive ? 'ring-2 ring-blue-400/50' : ''}`}
                   style={getSelectionStyle(day) || undefined}
                 >
                   <div className="p-1 text-xs text-blue-800 font-medium truncate">
@@ -479,7 +674,7 @@ export default function WeekCalendar() {
         {/* Current time indicator */}
         {days.some((day) => isToday(day)) && (
           <div
-            className="absolute left-12 sm:left-16 right-0 flex items-center pointer-events-none z-20"
+            className={`absolute ${compareTimezone ? 'left-24 sm:left-32' : 'left-12 sm:left-16'} right-0 flex items-center pointer-events-none z-20`}
             style={{
               top: `${(new Date().getHours() - HOURS[0] + new Date().getMinutes() / 60) * SLOT_HEIGHT}px`,
             }}
@@ -496,6 +691,7 @@ export default function WeekCalendar() {
           startTime={selection.startTime}
           endTime={selection.endTime}
           userTimezone={userTimezone}
+          compareTimezone={compareTimezone}
           onClose={closePopup}
         />
       )}
@@ -503,7 +699,7 @@ export default function WeekCalendar() {
       {/* About Modal */}
       {showAbout && (
         <div
-          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
           onClick={() => setShowAbout(false)}
         >
           <div
